@@ -16,10 +16,17 @@ misbehaves.
 - **Container on demand**. `waydroid-container` can stay disabled at boot:
   **Open** (and a right click on the icon) starts it first, through `pkexec`,
   then Android. Once Android is stopped, **Container off** stops it again.
+- **Built-in binder ready for Android**. On kernels with binder built in (Rust
+  Binder, as in `linux-omarchy` 7.2.8 and later), binderfs creates Waydroid's
+  nodes readable by root only, and every Android service aborts at start.
+  **Open** creates `anbox-binder`, `anbox-vndbinder` and `anbox-hwbinder` itself,
+  `0666` like Android's own `/dev/binder`, before starting the container.
 - **Usage**: memory Android actually holds (not the image page cache), its CPU,
   and which of your apps are running.
 - **Health checks**:
-  - binder is available (built into the kernel, or as a DKMS module);
+  - binder is available (built into the kernel, or as a DKMS module), and with a
+    built-in binder, that the node `waydroid.cfg` names exists and is open to
+    Android;
   - ufw, when active, allows DHCP, DNS and forwarding on `waydroid0`;
   - libhoudini is installed, so ARM-only apps and games run, with a
     **Reinstall** button;
@@ -84,8 +91,11 @@ panel stay in Waydroid; reset them with `waydroid prop set <key> ""`.
 Everything runs as your user except three actions, which ask for your password
 through pkexec every time:
 
-- **Open** / **Container off**, only when the container has to change state,
-  run `systemctl start|stop waydroid-container.service`;
+- **Open** / **Container off**, only when the container has to change state or
+  a built-in binder's nodes are not ready, run
+  `systemctl start|stop waydroid-container.service`; before starting, Open
+  creates the three binder nodes in binderfs with mode `0666` (skipped when the
+  `binder_linux` module provides binder);
 - **Check** (network) runs `waydroid shell` to look inside Android;
 - **Reinstall** (libhoudini) runs waydroid_script, which writes into the
   Waydroid images.
@@ -101,7 +111,7 @@ All three live in `andromarchy-root.sh`. Nothing runs as root without that promp
 ## IPC
 
 ```bash
-quickshell ipc -p /usr/share/omarchy/shell call andromarchy toggle   # also open, close, start, stop, status
+omarchy-shell andromarchy toggle   # also open, close, start, stop, status
 ```
 
 ## License

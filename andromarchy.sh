@@ -25,6 +25,20 @@ status() {
   local binder=0
   { grep -qw binder /proc/filesystems || [ -d /sys/module/binder_linux ]; } && binder=1
 
+  # With binder built in, Android can only use the node waydroid.cfg names once it is 0666
+  # (the root helper makes it so on Open). The binder_linux module looks after its own nodes.
+  local node_state=module
+  if [ ! -d /sys/module/binder_linux ]; then
+    local name
+    name=$(sed -n 's/^binder[[:space:]]*=[[:space:]]*//p' "$WAYDROID_LIB/waydroid.cfg" 2>/dev/null | head -1)
+    if [ -z "$name" ]; then node_state=unknown
+    elif [ -e "/dev/$name" ]; then
+      [ "$(stat -L -c %a "/dev/$name" 2>/dev/null)" = 666 ] && node_state=ready || node_state=closed
+    elif [ -e /dev/anbox-binder ] || [ -e /dev/binder ]; then node_state="mismatch:$name"
+    else node_state=absent
+    fi
+  fi
+
   local dkms=none
   if command -v dkms >/dev/null; then
     dkms=$(dkms status binder -k "$(uname -r)" 2>/dev/null | sed -n 's/.*: //p' | head -1)
@@ -60,11 +74,11 @@ status() {
 
   jq -n -c \
     --arg session "${session:-STOPPED}" --arg container "${container:-STOPPED}" --arg ip "${ip:-}" \
-    --argjson booted "$(json_bool $booted)" --argjson binder "$(json_bool $binder)" --arg dkms "$dkms" \
+    --argjson booted "$(json_bool $booted)" --argjson binder "$(json_bool $binder)" --arg binderNode "$node_state" --arg dkms "$dkms" \
     --argjson houdini "$(json_bool $houdini)" --argjson ufwActive "$(json_bool $ufw_active)" \
     --argjson ufwRules "$(json_bool $ufw_rules)" --argjson anonBytes "${anon:-0}" \
     --argjson cpuUsec "${cpu_usec:-0}" --argjson now "$(date +%s%3N)" --argjson apps "${apps:-[]}" \
-    '{session:$session, container:$container, ip:$ip, booted:$booted, binder:$binder, dkms:$dkms,
+    '{session:$session, container:$container, ip:$ip, booted:$booted, binder:$binder, binderNode:$binderNode, dkms:$dkms,
       houdini:$houdini, ufwActive:$ufwActive, ufwRules:$ufwRules, anonBytes:$anonBytes,
       cpuUsec:$cpuUsec, now:$now, apps:$apps}'
 }

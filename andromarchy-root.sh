@@ -34,11 +34,40 @@ houdini() {
   cd "$dir" && "$dir/venv/bin/python" -W ignore main.py -a "$version" install libhoudini
 }
 
+# With binder built into the kernel (Rust Binder, as in linux-omarchy 7.2.8), Waydroid's
+# binderfs nodes are born 0600 root and have no sysfs entry for Android's ueventd to open
+# up, so every Android service aborts on its first binder call. Create them under the
+# names Waydroid looks for first, 0666 as Android expects; Waydroid then finds them in
+# place and leaves them alone. The binder_linux module makes its own nodes: skip it.
+binder_nodes() {
+  grep -qw binder /proc/filesystems || return 0
+  [ -d /sys/module/binder_linux ] && return 0
+  if ! mountpoint -q /dev/binderfs; then
+    mkdir -p /dev/binderfs && mount -t binder binder /dev/binderfs || return 1
+  fi
+  python3 -I - <<'EOF' || return 1
+import errno, fcntl, struct
+BINDER_CTL_ADD = (3 << 30) | (264 << 16) | (98 << 8) | 1
+with open("/dev/binderfs/binder-control", "rb") as control:
+    for node in ("anbox-binder", "anbox-vndbinder", "anbox-hwbinder"):
+        try:
+            fcntl.ioctl(control.fileno(), BINDER_CTL_ADD, struct.pack("256sII", node.encode(), 0, 0))
+        except OSError as e:
+            if e.errno != errno.EEXIST:
+                raise
+EOF
+  local node
+  for node in anbox-binder anbox-vndbinder anbox-hwbinder; do
+    chmod 0666 "/dev/binderfs/$node" && ln -sfn "/dev/binderfs/$node" "/dev/$node" || return 1
+  done
+}
+
 # The container can be left disabled at boot (its binder module can spin kswapd),
 # so the widget starts it on demand and can stop it once Android is shut down.
 container() {
   case "$1" in
-    start|stop) systemctl "$1" waydroid-container.service ;;
+    start) binder_nodes && systemctl start waydroid-container.service ;;
+    stop) systemctl stop waydroid-container.service ;;
     *) echo "container takes start or stop" >&2; exit 2 ;;
   esac
 }

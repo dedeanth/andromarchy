@@ -92,9 +92,23 @@ Panel {
     actionProc.running = true
   }
 
-  // Opening Android needs the container; start it first (pkexec) when it is down.
+  // A built-in binder leaves Waydroid's nodes closed to Android until the root helper opens them.
+  readonly property bool binderNeedsRoot: root.st.binderNode === "absent" || root.st.binderNode === "closed"
+  readonly property string binderDetail: {
+    var node = String(root.st.binderNode || "")
+    if (root.st.binder !== true) return "missing — check `dkms status`" + (root.st.dkms ? " (" + root.st.dkms + ")" : "")
+    if (node === "module") return "loaded (binder_linux)"
+    if (node === "ready") return "built into the kernel, open to Android"
+    if (node === "absent") return "built into the kernel; Open prepares it"
+    if (node === "closed") return "closed to Android; Open opens it"
+    if (node.indexOf("mismatch:") === 0) return "waydroid.cfg wants /dev/" + node.substring(9) + ", which is missing"
+    return "built into the kernel"
+  }
+
+  // Opening Android needs the container and, with a built-in binder, open nodes;
+  // the root helper (pkexec) sees to both first when either is missing.
   function openAndroid() {
-    if (root.st.container === "STOPPED") runRoot(["container", "start"], "Starting the Waydroid container…")
+    if (root.st.container === "STOPPED" || root.binderNeedsRoot) runRoot(["container", "start"], "Starting the Waydroid container…")
     else run(["show"], running ? "" : "Starting Android…")
   }
 
@@ -335,6 +349,7 @@ Panel {
             iconOpacity: root.running ? 1.0 : 0.5
             iconComponent: Component {
               Text {
+                textFormat: Text.PlainText
                 text: root.androidGlyph
                 color: root.running ? root.foreground : root.dim
                 font.family: root.fontFamily
@@ -354,7 +369,7 @@ Panel {
               foreground: root.foreground
               fontFamily: root.fontFamily
               enabled: !root.busy
-              tooltipText: root.st.container === "STOPPED" ? "Start the Waydroid container, then Android" : ""
+              tooltipText: root.st.container === "STOPPED" || root.binderNeedsRoot ? "Start the Waydroid container, then Android" : ""
               onClicked: root.openAndroid()
             }
             Button {
@@ -437,9 +452,9 @@ Panel {
             PanelSectionHeader { text: "HEALTH"; foreground: root.foreground; fontFamily: root.fontFamily }
 
             CheckRow {
-              label: "Binder module"
-              ok: root.st.binder === true
-              detail: root.st.binder === true ? "loaded" : "missing — check `dkms status`" + (root.st.dkms ? " (" + root.st.dkms + ")" : "")
+              label: "Binder"
+              ok: root.st.binder === true && root.st.binderNode !== "closed" && String(root.st.binderNode || "").indexOf("mismatch:") !== 0
+              detail: root.binderDetail
             }
             CheckRow {
               label: "Firewall rules"
@@ -512,6 +527,7 @@ Panel {
             }
 
             Text {
+              textFormat: Text.PlainText
               visible: !root.booted
               width: parent.width
               text: "Start Android to change these"
@@ -571,6 +587,7 @@ Panel {
     implicitHeight: labelText.implicitHeight
 
     Text {
+      textFormat: Text.PlainText
       id: labelText
       anchors.left: parent.left
       anchors.right: valueText.left
@@ -582,6 +599,7 @@ Panel {
       font.pixelSize: Style.font.bodySmall
     }
     Text {
+      textFormat: Text.PlainText
       id: valueText
       anchors.right: parent.right
       text: infoRow.value
@@ -601,6 +619,7 @@ Panel {
     implicitHeight: Math.max(appText.implicitHeight + Style.space(6), touchButton.implicitHeight)
 
     Text {
+      textFormat: Text.PlainText
       id: appText
       anchors.left: parent.left
       anchors.right: touchButton.left
@@ -646,6 +665,7 @@ Panel {
     implicitHeight: linkText.implicitHeight + Style.space(6)
 
     Text {
+      textFormat: Text.PlainText
       id: linkText
       anchors.verticalCenter: parent.verticalCenter
       width: parent.width
@@ -678,6 +698,7 @@ Panel {
     implicitHeight: Math.max(checkText.implicitHeight + detailText.implicitHeight, actionButton.visible ? actionButton.implicitHeight : 0)
 
     Text {
+      textFormat: Text.PlainText
       id: mark
       anchors.left: parent.left
       anchors.top: parent.top
@@ -688,6 +709,7 @@ Panel {
       font.pixelSize: Style.font.body
     }
     Text {
+      textFormat: Text.PlainText
       id: checkText
       anchors.left: mark.right
       anchors.right: actionButton.visible ? actionButton.left : parent.right
@@ -699,6 +721,7 @@ Panel {
       font.pixelSize: Style.font.bodySmall
     }
     Text {
+      textFormat: Text.PlainText
       id: detailText
       anchors.left: checkText.left
       anchors.right: checkText.right
