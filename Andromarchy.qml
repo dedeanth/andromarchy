@@ -14,6 +14,7 @@ Panel {
   readonly property string home: Quickshell.env("HOME")
   readonly property string backend: localPath("andromarchy.sh")
   readonly property string rootBackend: localPath("andromarchy-root.sh")
+  readonly property string macroBackend: localPath("andromarchy-macro.py")
   readonly property string scriptDir: expandHome(String(setting("waydroidScriptDir", "~/.local/share/waydroid_script")))
   readonly property string readmePath: expandHome(String(setting("readmePath", "")))
 
@@ -34,6 +35,25 @@ Panel {
   property string actionStatus: ""
   property bool busy: false
   property bool needsRestart: false
+
+  // Last answer of `andromarchy-macro.py status`; see that script for the fields.
+  property var macro: ({ mode: "idle", macros: [], adb: "offline", capture: "off", pipes: false })
+  property int macroLoops: 1
+  property real macroSpeed: 1
+  property bool macroKeys: false
+  property string macroRenaming: ""
+  property string macroDeleting: ""
+  // Set while the root helper opens the input pipes for this macro.
+  property string macroToPlay: ""
+  readonly property bool macroActive: root.macro.mode === "recording" || root.macro.mode === "playing"
+  readonly property string macroHint: {
+    if (root.macro.adb === "missing") return "Macros need adb: install android-tools"
+    if (root.macro.adb === "unauthorized") return "Tick Always allow and press Allow in the Android window, then press Set up"
+    if (root.macro.adb !== "ok") return "Android is not answering on adb yet"
+    if (root.macro.capture === "off") return "Recording needs one setting in Android and one restart"
+    if (root.macro.capture === "pending") return "Restart Android to finish setting up recording"
+    return ""
+  }
 
   readonly property bool running: root.st.session === "RUNNING"
   // Waydroid reports the container as STOPPED when its systemd service is down.
@@ -81,6 +101,7 @@ Panel {
     refresh()
     if (!appsProc.running) appsProc.running = true
     if (booted && !propsProc.running) propsProc.running = true
+    if (booted) macroRefresh()
   }
 
   // Session commands run one at a time; the status poll picks up the result.
@@ -119,6 +140,40 @@ Panel {
     rootProc.mode = args[0] === "container" ? "container-" + args[1] : args[0]
     rootProc.command = ["pkexec", rootBackend].concat(args)
     rootProc.running = true
+  }
+
+  function macroRefresh() {
+    if (!macroStatusProc.running) macroStatusProc.running = true
+  }
+
+  function macroRun(args, message) {
+    if (macroProc.running) return
+    if (message) say(message)
+    macroProc.mode = args[0]
+    macroProc.command = [macroBackend].concat(args)
+    macroProc.running = true
+  }
+
+  function macroRecord() {
+    if (root.macro.mode === "recording") macroRun(["stop"])
+    else if (root.macro.mode === "idle") macroRun(root.macroKeys ? ["record", "--keys"] : ["record"])
+  }
+
+  // The pipes close again with every Android session, so the first playback of a
+  // session goes through the root helper, then carries on by itself.
+  function macroPlay(name) {
+    if (root.macro.mode !== "idle") return
+    if (root.macro.pipes) {
+      macroRun(["play", name, String(macroLoops), String(macroSpeed)])
+    } else {
+      macroToPlay = name
+      runRoot(["input"], "Opening Android's input for playback…")
+    }
+  }
+
+  function macroDuration(ms) {
+    var seconds = Math.round(ms / 1000)
+    return seconds < 60 ? seconds + " s" : Math.floor(seconds / 60) + " min " + (seconds % 60) + " s"
   }
 
   function setResolution(width, height) {
@@ -174,14 +229,20 @@ Panel {
     function start(): void { root.openAndroid() }
     function stop(): void { root.run(["stop"], "Stopping Android…") }
     function status(): string { return root.stateText }
+    function macroRecord(): void { root.macroRecord() }
+    function macroPlay(name: string): void { root.macroPlay(name) }
+    function macroStop(): void { root.macroRun(["stop"]) }
   }
 
   Timer {
     // Fast while the popup is open, lazy otherwise: the bar icon only needs the running state.
-    interval: root.opened ? 3000 : 15000
+    interval: root.opened || root.macroActive ? 3000 : 15000
     running: true
     repeat: true
-    onTriggered: root.refresh()
+    onTriggered: {
+      root.refresh()
+      if (root.booted && (root.opened || root.macroActive)) root.macroRefresh()
+    }
   }
 
   Timer {
@@ -212,6 +273,36 @@ Panel {
           if (s.session !== "RUNNING") root.net = null
         } catch (e) {}
       }
+    }
+  }
+
+  Process {
+    id: macroStatusProc
+    command: [root.macroBackend, "status"]
+    stdout: StdioCollector {
+      onStreamFinished: {
+        try {
+          var m = JSON.parse(text)
+          // A macro ending on its own says so; one the panel just started has nothing to add.
+          if (root.macroActive && m.mode === "idle" && m.message) root.say(m.message)
+          root.macro = m
+        } catch (e) {}
+      }
+    }
+  }
+
+  Process {
+    id: macroProc
+    property string mode: ""
+    command: []
+    stdout: StdioCollector { id: macroOut }
+    onExited: function (code) {
+      var answer = {}
+      try { answer = JSON.parse(macroOut.text) } catch (e) {}
+      if (answer.ok === false) root.say(answer.error || "The macro command failed")
+      else if (mode === "stop" && answer.message) root.say(answer.message)
+      else if (mode === "setup") root.needsRestart = true
+      root.macroRefresh()
     }
   }
 
@@ -276,6 +367,11 @@ Panel {
       } else if (mode === "container-stop") {
         if (code === 0) root.say("Waydroid container stopped")
         else root.say(code === 126 ? "Cancelled" : (rootErr.text.trim() || "The container did not stop"))
+      } else if (mode === "input") {
+        var name = root.macroToPlay
+        root.macroToPlay = ""
+        if (code === 0) root.macroRun(["play", name, String(root.macroLoops), String(root.macroSpeed)])
+        else root.say(code === 126 ? "Playback cancelled" : (rootErr.text.trim() || "Android's input could not be opened"))
       } else if (mode === "houdini") {
         if (code === 0) {
           root.say("libhoudini reinstalled — restart the session to load it")
@@ -293,7 +389,7 @@ Panel {
     anchors.fill: parent
     bar: root.bar
     text: root.androidGlyph
-    foreground: !root.healthy ? root.urgent
+    foreground: !root.healthy || root.macro.mode === "recording" ? root.urgent
       : root.running ? root.barForeground
       : Qt.darker(root.barForeground, 1.55)
     onPressed: function (buttonCode) {
@@ -315,6 +411,7 @@ Panel {
     PanelKeyCatcher {
       id: keyCatcher
       anchors.fill: parent
+      blocked: root.macroRenaming !== ""
       onCloseRequested: root.close()
       onTabRequested: function (direction) { root.switchPanel(direction) }
       onTextKey: function (t) {
@@ -538,6 +635,129 @@ Panel {
             }
           }
 
+          PanelSeparator { visible: root.booted; foreground: root.foreground }
+
+          // ── Macros ────────────────────────────────────────────
+          Column {
+            visible: root.booted
+            width: parent.width
+            spacing: Style.space(6)
+
+            PanelSectionHeader { text: "MACROS"; foreground: root.foreground; fontFamily: root.fontFamily }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: root.macroHint !== ""
+              width: parent.width
+              text: root.macroHint
+              color: root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Flow {
+              width: parent.width
+              spacing: Style.space(6)
+
+              Button {
+                text: "Set up"
+                iconText: "󰒓"
+                bordered: true
+                visible: root.macro.adb !== "ok" && root.macro.adb !== "missing" || root.macro.capture === "off"
+                foreground: root.foreground
+                fontFamily: root.fontFamily
+                onClicked: root.macroRun(["setup"], "Setting up macros…")
+              }
+              Button {
+                text: root.macro.mode === "recording" ? "Stop recording" : "Record"
+                iconText: root.macro.mode === "recording" ? "󰓛" : "󰑊"
+                bordered: true
+                visible: root.macro.capture === "on" && root.macro.adb === "ok"
+                foreground: root.macro.mode === "recording" ? root.urgent : root.foreground
+                fontFamily: root.fontFamily
+                enabled: root.macro.mode !== "playing"
+                tooltipText: "Clicks and drags in Android, from now until you stop"
+                onClicked: root.macroRecord()
+              }
+              Button {
+                text: "Keyboard"
+                iconText: "󰌌"
+                bordered: true
+                selected: root.macroKeys
+                visible: root.macro.capture === "on" && root.macro.adb === "ok" && root.macro.mode === "idle"
+                foreground: root.macroKeys ? root.foreground : root.dim
+                fontFamily: root.fontFamily
+                tooltipText: "Also record typing. The macro file keeps every key, passwords included"
+                onClicked: root.macroKeys = !root.macroKeys
+              }
+              Button {
+                text: "Stop"
+                iconText: "󰓛"
+                bordered: true
+                visible: root.macro.mode === "playing"
+                foreground: root.urgent
+                fontFamily: root.fontFamily
+                onClicked: root.macroRun(["stop"])
+              }
+            }
+
+            Text {
+              textFormat: Text.PlainText
+              visible: root.macroActive
+              width: parent.width
+              text: root.macro.mode === "recording" ? "Recording: use Android, then come back here to stop"
+                : "Playing " + root.macro.name + " · round " + root.macro.loop + (root.macro.loops ? " of " + root.macro.loops : "")
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.bodySmall
+              wrapMode: Text.WordWrap
+            }
+
+            Flow {
+              visible: (root.macro.macros || []).length > 0
+              width: parent.width
+              spacing: Style.space(6)
+
+              Repeater {
+                model: [{ label: "Once", value: 1 }, { label: "5×", value: 5 }, { label: "20×", value: 20 }, { label: "Forever", value: 0 }]
+                Button {
+                  required property var modelData
+                  text: modelData.label
+                  bordered: true
+                  selected: root.macroLoops === modelData.value
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(2)
+                  onClicked: root.macroLoops = modelData.value
+                }
+              }
+              Repeater {
+                model: [{ label: "½ speed", value: 0.5 }, { label: "1×", value: 1 }, { label: "2×", value: 2 }]
+                Button {
+                  required property var modelData
+                  text: modelData.label
+                  bordered: true
+                  selected: root.macroSpeed === modelData.value
+                  foreground: root.foreground
+                  fontFamily: root.fontFamily
+                  fontSize: Style.font.caption
+                  verticalPadding: Style.space(2)
+                  onClicked: root.macroSpeed = modelData.value
+                }
+              }
+            }
+
+            Repeater {
+              model: root.macro.macros || []
+              MacroRow {
+                required property var modelData
+                macro: modelData
+              }
+            }
+          }
+
           PanelSeparator { visible: root.apps.length > 0; foreground: root.foreground }
 
           // ── Apps ──────────────────────────────────────────────
@@ -606,6 +826,114 @@ Panel {
       color: infoRow.dimmed ? root.dim : root.foreground
       font.family: root.fontFamily
       font.pixelSize: Style.font.bodySmall
+    }
+  }
+
+  component MacroRow: Item {
+    id: macroRow
+    property var macro: ({})
+    readonly property bool renaming: root.macroRenaming === macro.name
+    readonly property bool deleting: root.macroDeleting === macro.name
+    width: parent ? parent.width : 0
+    implicitHeight: Math.max(macroText.implicitHeight + macroDetail.implicitHeight, macroButtons.implicitHeight) + Style.space(4)
+
+    Column {
+      id: macroLabels
+      visible: !macroRow.renaming
+      anchors.left: parent.left
+      anchors.right: macroButtons.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+
+      Text {
+        textFormat: Text.PlainText
+        id: macroText
+        width: parent.width
+        text: macroRow.macro.name
+        elide: Text.ElideRight
+        color: root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+      }
+      Text {
+        textFormat: Text.PlainText
+        id: macroDetail
+        width: parent.width
+        text: root.macroDuration(macroRow.macro.durationMs) + " · " + macroRow.macro.events + " events"
+          + (macroRow.macro.keys ? " · keyboard" : "") + (macroRow.macro.app ? " · " + macroRow.macro.app : "")
+        elide: Text.ElideRight
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+      }
+    }
+
+    Loader {
+      active: macroRow.renaming
+      anchors.left: parent.left
+      anchors.right: macroButtons.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      sourceComponent: TextField {
+        text: macroRow.macro.name
+        foreground: root.foreground
+        verticalPadding: Style.space(2)
+        font.pixelSize: Style.font.bodySmall
+        Component.onCompleted: { forceActiveFocus(); selectAll() }
+        onAccepted: {
+          var name = text.trim()
+          if (name !== "" && name !== macroRow.macro.name) root.macroRun(["rename", macroRow.macro.name, name])
+          root.macroRenaming = ""
+          keyCatcher.forceActiveFocus()
+        }
+        Keys.onEscapePressed: {
+          root.macroRenaming = ""
+          keyCatcher.forceActiveFocus()
+        }
+      }
+    }
+
+    Row {
+      id: macroButtons
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      spacing: Style.space(4)
+
+      Button {
+        iconText: "󰐊"
+        bordered: true
+        foreground: root.foreground
+        fontFamily: root.fontFamily
+        verticalPadding: Style.space(2)
+        enabled: root.macro.mode === "idle" && root.macro.adb === "ok" && !root.busy
+        tooltipText: "Play"
+        onClicked: root.macroPlay(macroRow.macro.name)
+      }
+      Button {
+        iconText: "󰏫"
+        foreground: root.dim
+        fontFamily: root.fontFamily
+        verticalPadding: Style.space(2)
+        tooltipText: "Rename: type, then Enter"
+        onClicked: root.macroRenaming = macroRow.renaming ? "" : macroRow.macro.name
+      }
+      Button {
+        text: macroRow.deleting ? "Delete?" : ""
+        iconText: "󰆴"
+        foreground: macroRow.deleting ? root.urgent : root.dim
+        fontFamily: root.fontFamily
+        fontSize: Style.font.caption
+        verticalPadding: Style.space(2)
+        tooltipText: macroRow.deleting ? "" : "Delete"
+        onClicked: {
+          if (macroRow.deleting) {
+            root.macroDeleting = ""
+            root.macroRun(["delete", macroRow.macro.name])
+          } else {
+            root.macroDeleting = macroRow.macro.name
+          }
+        }
+      }
     }
   }
 

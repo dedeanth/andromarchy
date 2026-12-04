@@ -1,7 +1,8 @@
 #!/bin/bash
 # Root side of Andromarchy, run through pkexec. It only does what a user cannot:
-# start or stop the Waydroid container, look inside Android, and reinstall
-# libhoudini into the Waydroid images.
+# start or stop the Waydroid container, look inside Android, open Android's
+# input pipes to adb for macro playback, and reinstall libhoudini into the
+# Waydroid images.
 set -u
 
 netcheck() {
@@ -62,6 +63,13 @@ EOF
   done
 }
 
+# Macro playback writes into the pipes Waydroid feeds Android's input with. They come
+# back closed with every Android session, and only the system user may write to them.
+# Giving them to the shell group lets adb reach them and keeps Android's apps out.
+open_input() {
+  waydroid shell -- sh -c 'chgrp shell /dev/input/wl_*_events && chmod 0660 /dev/input/wl_*_events'
+}
+
 # The container can be left disabled at boot (its binder module can spin kswapd),
 # so the widget starts it on demand and can stop it once Android is shut down.
 container() {
@@ -75,6 +83,7 @@ container() {
 case "${1:-}" in
   container) container "${2:-}" ;;
   netcheck) netcheck ;;
+  input) open_input ;;
   houdini)  houdini "${2:?waydroid_script directory}" "${3:?Android version}" ;;
-  *) echo "usage: $0 container start|stop|netcheck|houdini <waydroid_script dir> <android version>" >&2; exit 2 ;;
+  *) echo "usage: $0 container start|stop|netcheck|input|houdini <waydroid_script dir> <android version>" >&2; exit 2 ;;
 esac

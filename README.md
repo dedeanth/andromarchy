@@ -37,6 +37,10 @@ misbehaves.
 - **Apps**: one click opens any Android app. Each app has a **Touch** toggle
   (`persist.waydroid.fake_touch`): games that ignore mouse clicks, such as
   picking an attack target, get finger taps instead.
+- **Macros**: **Record** what you do in Android, then replay it once, 5 or 20
+  times or forever, at half, normal or double speed. Clicks and drags always;
+  typing only when **Keyboard** is on. Each macro keeps its timing and is
+  rescaled if Android's resolution changed. See [Macros](#macros).
 - **Keys in the panel**: `o` open, `s` stop, `r` refresh, `Esc` close.
 
 Display and Touch settings can only be changed while Android runs, and apply
@@ -47,7 +51,8 @@ after a restart; the panel reminds you.
 - Waydroid, initialised (`sudo waydroid init`), with binder available in the
   kernel.
 - `jq` (Omarchy ships it).
-- `pkexec` (polkit) for the three root actions.
+- Optional, for macros: `python3` and `adb` (`sudo pacman -S android-tools`).
+- `pkexec` (polkit) for the four root actions.
 - Optional, for **Reinstall** of libhoudini:
   [casualsnek/waydroid_script](https://github.com/casualsnek/waydroid_script)
   cloned with its virtual environment, by default in
@@ -60,6 +65,31 @@ after a restart; the panel reminds you.
     cd ~/.local/share/waydroid_script &&
     python -m venv venv && venv/bin/pip install -r requirements.txt
   ```
+
+## Macros
+
+First time: press **Set up**. Android asks to allow debugging from this computer:
+tick **Always allow** and press **Allow**, press **Set up** again, then restart
+Android once. After that, **Record** works whenever Android runs. The first
+playback of each Android session asks for your password once.
+
+A macro replays raw clicks at fixed positions and knows nothing about what is on
+screen, so start it from the same screen and leave Android's window size alone.
+Mouse wheel scrolling and hovering are not recorded. Games may treat macros as
+automation and ban for it, online ones above all.
+
+What this changes in Android, and how to undo it:
+
+- **Debugging access**: this computer can use `adb` on Android as a normal shell
+  user. Revoke it in Android's developer options.
+- **Input log**: `persist.log.tag.InputDispatcherInboundEvent` makes Android log
+  every input event, typing included, to its in-memory log, for as long as the
+  setting stays on. Apps cannot read that log. Turn it off with
+  `adb shell setprop persist.log.tag.InputDispatcherInboundEvent ""`, then
+  restart Android.
+
+Macros live as JSON in `~/.local/share/andromarchy/macros`. One recorded with
+**Keyboard** on holds every key you pressed, passwords included.
 
 ## Install
 
@@ -88,7 +118,7 @@ panel stay in Waydroid; reset them with `waydroid prop set <key> ""`.
 
 ## Permissions
 
-Everything runs as your user except three actions, which ask for your password
+Everything runs as your user except four actions, which ask for your password
 through pkexec every time:
 
 - **Open** / **Container off**, only when the container has to change state or
@@ -97,21 +127,26 @@ through pkexec every time:
   creates the three binder nodes in binderfs with mode `0666` (skipped when the
   `binder_linux` module provides binder);
 - **Check** (network) runs `waydroid shell` to look inside Android;
+- **Play** (macro), the first time in each Android session, runs `waydroid shell`
+  to give Android's input pipes (`/dev/input/wl_*_events`) to the `shell` group,
+  mode `0660`, so playback can write to them over adb;
 - **Reinstall** (libhoudini) runs waydroid_script, which writes into the
   Waydroid images.
 
-All three live in `andromarchy-root.sh`. Nothing runs as root without that prompt.
+All four live in `andromarchy-root.sh`. Nothing runs as root without that prompt.
 
 ## Files
 
 - `Andromarchy.qml` — the widget and its panel
 - `andromarchy.sh` — user-side backend; every command answers in one line of JSON
-- `andromarchy-root.sh` — the three root actions, run through pkexec
+- `andromarchy-macro.py` — records and plays macros; every command answers in one line of JSON
+- `andromarchy-root.sh` — the four root actions, run through pkexec
 
 ## IPC
 
 ```bash
-omarchy-shell andromarchy toggle   # also open, close, start, stop, status
+omarchy-shell andromarchy toggle   # also open, close, start, stop, status, macroRecord, macroStop
+omarchy-shell andromarchy macroPlay "My macro"
 ```
 
 ## License
