@@ -87,6 +87,25 @@ restart; the panel reminds you. The widget only writes the documented
     python -m venv venv && venv/bin/pip install -r requirements.txt
   ```
 
+## Tap under the pointer
+
+Waydroid gives Android the mouse as a mouse. **Touch** (`fake_touch`) only
+relabels the click's source, so web pages inside apps — EA's age prompt in
+Command & Conquer Rivals, sign-in pages — still see a mouse and ignore it.
+`andromarchy-tap.sh` sends a real finger tap where the pointer is, through
+`adb` (no password). Bind it to a key in `~/.config/hypr/bindings.lua`:
+
+```lua
+o.bind("SUPER + ALT + T", "Android: tap under the pointer",
+  "~/.config/omarchy/plugins/io.github.dedeanth.andromarchy/andromarchy-tap.sh")
+```
+
+Point at the button or field and press the key. `--dry-run` prints where it
+would tap. It maps the window onto Android's whole screen, so in multi-window
+mode, where a window shows only part of the screen, taps may land off target.
+Needs `adb` (`sudo pacman -S android-tools`) and Android reachable on adb, as
+for macros.
+
 ## Macros
 
 First time: press **Set up**. Android asks to allow debugging from this computer:
@@ -161,7 +180,8 @@ All four live in `andromarchy-root.sh`. Nothing runs as root without that prompt
 - `Andromarchy.qml` — the widget and its panel
 - `andromarchy.sh` — user-side backend; every command answers in one line of JSON
 - `andromarchy-macro.py` — records and plays macros; every command answers in one line of JSON
-- `andromarchy-root.sh` — the four root actions, run through pkexec
+- `andromarchy-tap.sh` — a finger tap under the mouse pointer, for a key binding
+- `andromarchy-root.sh` — the root actions, run through pkexec
 
 ## IPC
 
