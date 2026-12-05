@@ -185,14 +185,22 @@ Panel {
   }
 
   // setprop calls run one after another through actionProc: pendingProps holds the rest.
+  // A click while another command runs is queued, never dropped, and a props read
+  // that started before the write is ignored so the panel does not flip back.
   function setProps(pairs) {
     if (!booted || pairs.length === 0) return
     var p = Object.assign({}, props)
     for (var i = 0; i < pairs.length; i++) p[pairs[i][0]] = pairs[i][1]
     props = p
-    pendingProps = pairs.slice(1).map(function (kv) { return ["persist.waydroid." + kv[0], kv[1]] })
-    run(["setprop", "persist.waydroid." + pairs[0][0], pairs[0][1]], "")
+    if (propsProc.running) propsStale = true
+    var full = pairs.map(function (kv) { return ["persist.waydroid." + kv[0], kv[1]] })
     needsRestart = true
+    if (actionProc.running) {
+      pendingProps = pendingProps.concat(full)
+      return
+    }
+    pendingProps = full.slice(1)
+    run(["setprop", full[0][0], full[0][1]], "")
   }
 
   function setProp(key, value) {
@@ -248,6 +256,7 @@ Panel {
   }
 
   property var pendingProps: []
+  property bool propsStale: false
 
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
@@ -359,7 +368,10 @@ Panel {
     id: propsProc
     command: [root.backend, "props"]
     stdout: StdioCollector {
-      onStreamFinished: { try { root.props = JSON.parse(text) } catch (e) {} }
+      onStreamFinished: {
+        if (root.propsStale) { root.propsStale = false; return }
+        try { root.props = JSON.parse(text) } catch (e) {}
+      }
     }
   }
 
