@@ -17,6 +17,29 @@ netcheck() {
   echo "{\"reachable\":true,\"network\":$network,\"internet\":$internet,\"dns\":$dns}"
 }
 
+# Waydroid shows Android a hardware keyboard, so Android hides its on-screen keyboard;
+# text fields that wait for it (Unity games such as EA's age prompt) then get no keys.
+# show_ime_with_hard_keyboard brings it back. It applies at once, no restart needed.
+keyboard() {
+  case "$1" in get|on|off) ;; *) echo "keyboard takes get, on or off" >&2; exit 2 ;; esac
+  if ! waydroid shell -- true >/dev/null 2>&1; then
+    echo '{"reachable":false}'
+    return
+  fi
+  case "$1" in
+    on)  waydroid shell -- settings put secure show_ime_with_hard_keyboard 1 >/dev/null 2>&1 || exit 1 ;;
+    off) waydroid shell -- settings put secure show_ime_with_hard_keyboard 0 >/dev/null 2>&1 || exit 1 ;;
+  esac
+  local show ime
+  show=$(waydroid shell -- settings get secure show_ime_with_hard_keyboard 2>/dev/null | tr -d '\r\n')
+  ime=$(waydroid shell -- settings get secure default_input_method 2>/dev/null | tr -d '\r\n')
+  [ "$ime" = null ] && ime=""
+  local show_json=false
+  [ "$show" = 1 ] && show_json=true
+  # The input method name comes from Android: jq quotes it.
+  jq -n -c --argjson show "$show_json" --arg ime "$ime" '{reachable:true, show:$show, ime:$ime}'
+}
+
 # waydroid_script runs as root here, so only the commit the README pins is accepted:
 # a branch that moved after review would otherwise run unreviewed code.
 WAYDROID_SCRIPT_COMMIT=48dbfaf34a6ddbe78688c530f9ba1c26522aafb2
@@ -84,6 +107,7 @@ case "${1:-}" in
   container) container "${2:-}" ;;
   netcheck) netcheck ;;
   input) open_input ;;
+  keyboard) keyboard "${2:-}" ;;
   houdini)  houdini "${2:?waydroid_script directory}" "${3:?Android version}" ;;
-  *) echo "usage: $0 container start|stop|netcheck|input|houdini <waydroid_script dir> <android version>" >&2; exit 2 ;;
+  *) echo "usage: $0 container start|stop|netcheck|input|keyboard get|on|off|houdini <waydroid_script dir> <android version>" >&2; exit 2 ;;
 esac

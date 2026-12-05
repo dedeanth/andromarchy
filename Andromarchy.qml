@@ -27,7 +27,11 @@ Panel {
   // Last answer of `andromarchy.sh status`; see that script for the fields.
   property var st: ({})
   property var apps: []
-  property var props: ({ width: "", height: "", multiWindows: false, fakeTouch: [] })
+  // Last answer of `andromarchy.sh props`: short key (no persist.waydroid.) → value, "" when unset.
+  property var props: ({})
+  // null until checked: reading Android's settings needs pkexec, like the network test.
+  property var kbd: null
+  property bool showDebug: false
   property real cpuPercent: 0
   property var lastCpuSample: null
   // null until checked: the network test needs pkexec, so it only runs on request.
@@ -176,36 +180,71 @@ Panel {
     return seconds < 60 ? seconds + " s" : Math.floor(seconds / 60) + " min " + (seconds % 60) + " s"
   }
 
+  function prop(key) {
+    return String(root.props[key] === undefined ? "" : root.props[key])
+  }
+
+  // setprop calls run one after another through actionProc: pendingProps holds the rest.
+  function setProps(pairs) {
+    if (!booted || pairs.length === 0) return
+    var p = Object.assign({}, props)
+    for (var i = 0; i < pairs.length; i++) p[pairs[i][0]] = pairs[i][1]
+    props = p
+    pendingProps = pairs.slice(1).map(function (kv) { return ["persist.waydroid." + kv[0], kv[1]] })
+    run(["setprop", "persist.waydroid." + pairs[0][0], pairs[0][1]], "")
+    needsRestart = true
+  }
+
+  function setProp(key, value) {
+    setProps([[key, value]])
+  }
+
   function setResolution(width, height) {
-    if (!booted) return
-    run(["setprop", "persist.waydroid.width", width], "")
-    // setprop calls queue behind each other, so the height waits for the width to land.
-    pendingProps = [["persist.waydroid.height", height]]
-    props = { width: width, height: height, multiWindows: props.multiWindows, fakeTouch: props.fakeTouch || [] }
-    needsRestart = true
+    setProps([["width", width], ["height", height]])
   }
 
-  function setMultiWindows(on) {
-    if (!booted) return
-    run(["setprop", "persist.waydroid.multi_windows", on ? "true" : "false"], "")
-    props = { width: props.width, height: props.height, multiWindows: on, fakeTouch: props.fakeTouch || [] }
-    needsRestart = true
+  // Booleans have three states: unset (Waydroid's default), on, off.
+  function cycleBool(key) {
+    var v = prop(key)
+    setProp(key, v === "" ? "true" : v === "true" ? "false" : "")
   }
 
-  function touchOn(pkg) {
-    return (props.fakeTouch || []).indexOf(pkg) >= 0
+  function listProp(key) {
+    return prop(key).split(",").filter(function (p) { return p.length > 0 })
   }
 
+  function inList(key, pkg) {
+    return listProp(key).indexOf(pkg) >= 0
+  }
+
+  // fake_touch and fake_wifi take comma-separated packages, or * for every app.
   // Waydroid hands the mouse to Android as a mouse; games that only read touch
   // ignore some clicks (Saint Seiya's target picking). fake_touch turns clicks
-  // into taps for the packages it lists.
-  function toggleTouch(pkg) {
-    if (!booted) return
-    var list = (props.fakeTouch || []).filter(function (p) { return p !== pkg })
-    if (!touchOn(pkg)) list.push(pkg)
-    run(["setprop", "persist.waydroid.fake_touch", list.join(",")], "")
-    props = { width: props.width, height: props.height, multiWindows: props.multiWindows, fakeTouch: list }
-    needsRestart = true
+  // into taps for the packages it lists. fake_wifi makes apps that insist on
+  // Wi-Fi see one.
+  function toggleInList(key, pkg) {
+    var list = listProp(key).filter(function (p) { return p !== pkg })
+    if (!inList(key, pkg)) list.push(pkg)
+    var value = list.join(",")
+    if (value.length > 91) {
+      say("Android caps " + key + " at 91 characters — turn it off for another app, or use All apps")
+      return
+    }
+    setProp(key, value)
+  }
+
+  function checkKeyboard(action) {
+    runRoot(["keyboard", action], action === "get" ? "Reading Android's keyboard settings…"
+      : action === "on" ? "Showing the on-screen keyboard…" : "Hiding the on-screen keyboard…")
+  }
+
+  readonly property string kbdDetail: {
+    if (kbd === null) return "not checked"
+    if (!kbd.reachable) return "Android not ready"
+    if (kbd.ime === "") return "no keyboard app active in Android"
+    var name = kbd.ime.split("/")[0]
+    return kbd.show ? "shown next to the physical keyboard · " + name
+      : "hidden — game text fields may ignore typing"
   }
 
   property var pendingProps: []
@@ -270,7 +309,7 @@ Panel {
             if (!appsProc.running) appsProc.running = true
             if (!propsProc.running) propsProc.running = true
           }
-          if (s.session !== "RUNNING") root.net = null
+          if (s.session !== "RUNNING") { root.net = null; root.kbd = null }
         } catch (e) {}
       }
     }
@@ -372,6 +411,13 @@ Panel {
         root.macroToPlay = ""
         if (code === 0) root.macroRun(["play", name, String(root.macroLoops), String(root.macroSpeed)])
         else root.say(code === 126 ? "Playback cancelled" : (rootErr.text.trim() || "Android's input could not be opened"))
+      } else if (mode === "keyboard") {
+        try {
+          root.kbd = JSON.parse(rootOut.text)
+          if (!root.kbd.reachable) root.say("Android is not answering yet")
+        } catch (e) {
+          root.say(code === 126 ? "Cancelled" : (rootErr.text.trim() || "Could not read the keyboard settings"))
+        }
       } else if (mode === "houdini") {
         if (code === 0) {
           root.say("libhoudini reinstalled — restart the session to load it")
@@ -578,6 +624,15 @@ Panel {
               actionEnabled: root.booted
               onAction: root.runRoot(["netcheck"], "Checking Android's network…")
             }
+            CheckRow {
+              label: "On-screen keyboard"
+              ok: root.kbd === null ? true : (root.kbd.reachable && root.kbd.show && root.kbd.ime !== "")
+              unknown: root.kbd === null
+              detail: root.kbdDetail
+              actionText: root.kbd === null || !root.kbd.reachable ? "Check" : root.kbd.show ? "Hide" : "Show"
+              actionEnabled: root.booted
+              onAction: root.checkKeyboard(root.kbd === null || !root.kbd.reachable ? "get" : root.kbd.show ? "off" : "on")
+            }
           }
 
           PanelSeparator { foreground: root.foreground }
@@ -603,7 +658,7 @@ Panel {
                   required property var modelData
                   text: modelData.label
                   bordered: true
-                  selected: String(root.props.width || "") === modelData.w
+                  selected: root.prop("width") === modelData.w && root.prop("height") === modelData.h
                   foreground: root.foreground
                   fontFamily: root.fontFamily
                   enabled: root.booted && !root.busy
@@ -612,26 +667,82 @@ Panel {
               }
             }
 
-            Button {
-              text: root.props.multiWindows ? "Multi-window: on" : "Multi-window: off"
-              bordered: true
-              selected: root.props.multiWindows === true
-              foreground: root.foreground
-              fontFamily: root.fontFamily
-              enabled: root.booted && !root.busy
-              tooltipText: "Each Android app gets its own window, so it tiles like any other"
-              onClicked: root.setMultiWindows(!root.props.multiWindows)
+            NumberRow { label: "Width"; key: "width"; hint: "Overrides the resolution width" }
+            NumberRow { label: "Height"; key: "height"; hint: "Overrides the resolution height" }
+            NumberRow { label: "Width padding"; key: "width_padding"; hint: "Pixels kept free on the sides" }
+            NumberRow { label: "Height padding"; key: "height_padding"; hint: "Pixels kept free at top and bottom" }
+
+            BoolRow {
+              label: "Multi-window"; key: "multi_windows"
+              hint: "Each Android app gets its own window, so it tiles like any other"
             }
 
             Text {
               textFormat: Text.PlainText
               visible: !root.booted
               width: parent.width
-              text: "Start Android to change these"
+              text: "Start Android to change these settings"
               color: root.dim
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
               wrapMode: Text.WordWrap
+            }
+          }
+
+          PanelSeparator { foreground: root.foreground }
+
+          // ── Behaviour ─────────────────────────────────────────
+          Column {
+            width: parent.width
+            spacing: Style.space(6)
+
+            PanelSectionHeader { text: "BEHAVIOUR"; foreground: root.foreground; fontFamily: root.fontFamily }
+
+            BoolRow {
+              label: "Suspend when idle"; key: "suspend"
+              hint: "Let Android sleep after the display timeout when no app is active (default on with kernel 4.9+)"
+            }
+            BoolRow {
+              label: "Hotplugged devices"; key: "uevent"
+              hint: "Give Android direct access to devices plugged in later (default off)"
+            }
+            BoolRow {
+              label: "Reverse scrolling"; key: "reverse_scrolling"
+              hint: "Invert the scroll direction (default off)"
+            }
+            ListAllRow {
+              label: "Touch for all apps"; key: "fake_touch"
+              hint: "Every app gets mouse clicks as finger taps (fake_touch = *)"
+            }
+            ListAllRow {
+              label: "Wi-Fi for all apps"; key: "fake_wifi"
+              hint: "Every app sees a Wi-Fi connection (fake_wifi = *)"
+            }
+          }
+
+          PanelSeparator { foreground: root.foreground }
+
+          // ── Debug ─────────────────────────────────────────────
+          Column {
+            width: parent.width
+            spacing: Style.space(6)
+
+            LinkRow {
+              label: (root.showDebug ? "󰅀 " : "󰅂 ") + "Debug settings"
+              onActivated: root.showDebug = !root.showDebug
+            }
+
+            Column {
+              visible: root.showDebug
+              width: parent.width
+              spacing: Style.space(6)
+
+              BoolRow { label: "No presentation"; key: "no_presentation"; hint: "Disable the wp_presentation protocol" }
+              BoolRow { label: "Invert colours"; key: "invert_colors"; hint: "Swap the colour space from RGBA to BGRA" }
+              BoolRow { label: "Cursor on subsurface"; key: "cursor_on_subsurface"; hint: "Draw the cursor on a subsurface instead of the cursor surface" }
+              BoolRow { label: "Cursor forces SHM"; key: "cursor_force_shm"; hint: "Always submit wl_shm buffers for the cursor surface" }
+              BoolRow { label: "No background subsurface"; key: "no_background_subsurface"; hint: "Stop submitting a black background subsurface" }
+              BoolRow { label: "Use subsurfaces"; key: "use_subsurface"; hint: "Submit overlaid subsurfaces instead of letting Android compose the stack" }
             }
           }
 
@@ -773,8 +884,10 @@ Panel {
               AppRow {
                 required property var modelData
                 label: modelData.name
-                touch: root.touchOn(modelData.pkg)
-                onToggleTouch: root.toggleTouch(modelData.pkg)
+                touch: root.inList("fake_touch", modelData.pkg)
+                wifi: root.inList("fake_wifi", modelData.pkg)
+                onToggleTouch: root.toggleInList("fake_touch", modelData.pkg)
+                onToggleWifi: root.toggleInList("fake_wifi", modelData.pkg)
                 onActivated: {
                   root.run(["launch", modelData.pkg], "Opening " + modelData.name + "…")
                   root.close()
@@ -941,8 +1054,10 @@ Panel {
     id: appRow
     property string label: ""
     property bool touch: false
+    property bool wifi: false
     signal activated()
     signal toggleTouch()
+    signal toggleWifi()
     width: parent ? parent.width : 0
     implicitHeight: Math.max(appText.implicitHeight + Style.space(6), touchButton.implicitHeight)
 
@@ -950,7 +1065,7 @@ Panel {
       textFormat: Text.PlainText
       id: appText
       anchors.left: parent.left
-      anchors.right: touchButton.left
+      anchors.right: wifiButton.left
       anchors.rightMargin: Style.space(8)
       anchors.verticalCenter: parent.verticalCenter
       text: appRow.label
@@ -966,6 +1081,23 @@ Panel {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onClicked: appRow.activated()
+    }
+    Button {
+      id: wifiButton
+      anchors.right: touchButton.left
+      anchors.rightMargin: Style.space(4)
+      anchors.verticalCenter: parent.verticalCenter
+      text: "Wi-Fi"
+      iconText: "󰖩"
+      bordered: appRow.wifi
+      selected: appRow.wifi
+      foreground: appRow.wifi ? root.foreground : root.dim
+      fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      verticalPadding: Style.space(2)
+      enabled: root.booted && !root.busy
+      tooltipText: appRow.wifi ? "This app always sees a Wi-Fi connection" : "Make this app see a Wi-Fi connection (for apps that refuse to run without one)"
+      onClicked: appRow.toggleWifi()
     }
     Button {
       id: touchButton
@@ -1010,6 +1142,173 @@ Panel {
       hoverEnabled: true
       cursorShape: Qt.PointingHandCursor
       onClicked: linkRow.activated()
+    }
+  }
+
+  // A boolean property: unset (Waydroid's default) → on → off → unset.
+  component BoolRow: Item {
+    id: boolRow
+    property string label: ""
+    property string key: ""
+    property string hint: ""
+    readonly property string value: root.prop(key)
+    width: parent ? parent.width : 0
+    implicitHeight: Math.max(boolText.implicitHeight, boolButton.implicitHeight)
+
+    Text {
+      textFormat: Text.PlainText
+      id: boolText
+      anchors.left: parent.left
+      anchors.right: boolButton.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      text: boolRow.label
+      elide: Text.ElideRight
+      color: boolRow.value === "" ? root.dim : root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    Button {
+      id: boolButton
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      text: boolRow.value === "" ? "default" : boolRow.value === "true" ? "on" : boolRow.value === "false" ? "off" : boolRow.value
+      bordered: true
+      selected: boolRow.value === "true"
+      foreground: boolRow.value === "" ? root.dim : root.foreground
+      fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      verticalPadding: Style.space(2)
+      enabled: root.booted && !root.busy
+      tooltipText: boolRow.hint + " — click: default → on → off"
+      onClicked: root.cycleBool(boolRow.key)
+    }
+  }
+
+  // A number property (0-9999); empty means unset. Enter applies it.
+  component NumberRow: Item {
+    id: numberRow
+    property string label: ""
+    property string key: ""
+    property string hint: ""
+    readonly property string value: root.prop(key)
+    width: parent ? parent.width : 0
+    implicitHeight: Math.max(numberText.implicitHeight, field.implicitHeight + Style.space(6))
+
+    function apply() {
+      var v = field.text.trim()
+      if (v !== numberRow.value) root.setProp(numberRow.key, v)
+      keyCatcher.forceActiveFocus()
+    }
+
+    Text {
+      textFormat: Text.PlainText
+      id: numberText
+      anchors.left: parent.left
+      anchors.right: fieldBox.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      text: numberRow.label
+      elide: Text.ElideRight
+      color: numberRow.value === "" ? root.dim : root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    Rectangle {
+      id: fieldBox
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      width: Style.space(72)
+      height: field.implicitHeight + Style.space(6)
+      color: "transparent"
+      radius: Style.space(4)
+      border.width: 1
+      border.color: field.activeFocus ? root.foreground : root.dim
+      opacity: field.enabled ? 1.0 : 0.5
+
+      TextInput {
+        id: field
+        anchors.fill: parent
+        anchors.leftMargin: Style.space(6)
+        anchors.rightMargin: Style.space(6)
+        verticalAlignment: TextInput.AlignVCenter
+        horizontalAlignment: TextInput.AlignRight
+        enabled: root.booted && !root.busy
+        text: numberRow.value
+        color: root.foreground
+        selectionColor: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.bodySmall
+        maximumLength: 4
+        inputMethodHints: Qt.ImhDigitsOnly
+        validator: RegularExpressionValidator { regularExpression: /[0-9]{0,4}/ }
+        onAccepted: numberRow.apply()
+        Keys.onEscapePressed: { text = numberRow.value; keyCatcher.forceActiveFocus() }
+        // Refreshes from Waydroid replace the text only while it is not being edited.
+        Connections {
+          target: numberRow
+          function onValueChanged() { if (!field.activeFocus) field.text = numberRow.value }
+        }
+      }
+      Text {
+        anchors.right: parent.right
+        anchors.rightMargin: Style.space(6)
+        anchors.verticalCenter: parent.verticalCenter
+        visible: field.text === "" && !field.activeFocus
+        text: "auto"
+        color: root.dim
+        font.family: root.fontFamily
+        font.pixelSize: Style.font.caption
+      }
+      ToolTip.visible: hintMouse.containsMouse && numberRow.hint !== ""
+      ToolTip.text: numberRow.hint + " — Enter applies, empty resets"
+      MouseArea {
+        id: hintMouse
+        anchors.fill: parent
+        hoverEnabled: true
+        acceptedButtons: Qt.NoButton
+        cursorShape: Qt.IBeamCursor
+      }
+    }
+  }
+
+  // fake_touch / fake_wifi set to * covers every app; the per-app buttons in APPS add single ones.
+  component ListAllRow: Item {
+    id: listAllRow
+    property string label: ""
+    property string key: ""
+    property string hint: ""
+    readonly property bool all: root.inList(key, "*")
+    width: parent ? parent.width : 0
+    implicitHeight: Math.max(listAllText.implicitHeight, listAllButton.implicitHeight)
+
+    Text {
+      textFormat: Text.PlainText
+      id: listAllText
+      anchors.left: parent.left
+      anchors.right: listAllButton.left
+      anchors.rightMargin: Style.space(8)
+      anchors.verticalCenter: parent.verticalCenter
+      text: listAllRow.label
+      elide: Text.ElideRight
+      color: listAllRow.all ? root.foreground : root.dim
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.bodySmall
+    }
+    Button {
+      id: listAllButton
+      anchors.right: parent.right
+      anchors.verticalCenter: parent.verticalCenter
+      text: listAllRow.all ? "on" : "off"
+      bordered: true
+      selected: listAllRow.all
+      foreground: listAllRow.all ? root.foreground : root.dim
+      fontFamily: root.fontFamily
+      fontSize: Style.font.caption
+      verticalPadding: Style.space(2)
+      enabled: root.booted && !root.busy
+      tooltipText: listAllRow.hint
+      onClicked: root.toggleInList(listAllRow.key, "*")
     }
   }
 

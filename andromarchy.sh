@@ -93,15 +93,42 @@ apps() {
     sort -f | jq -R -s -c 'split("\n") | map(select(length>0) | split("\t") | {name: .[0], pkg: .[1]})'
 }
 
+# Every persist.waydroid.* property documented at docs.waydro.id/usage/waydroid-prop-options.
+PROP_KEYS="multi_windows width height width_padding height_padding suspend uevent reverse_scrolling
+  fake_touch fake_wifi no_presentation invert_colors cursor_on_subsurface cursor_force_shm
+  no_background_subsurface use_subsurface"
+
+# Answers {key: value} with the short key (no persist.waydroid. prefix); "" means unset.
+# Each `waydroid prop get` is a D-Bus round trip, so they run side by side.
 props() {
-  local w h m t v
-  w=$(waydroid prop get persist.waydroid.width 2>/dev/null)
-  h=$(waydroid prop get persist.waydroid.height 2>/dev/null)
-  m=$(waydroid prop get persist.waydroid.multi_windows 2>/dev/null)
-  t=$(waydroid prop get persist.waydroid.fake_touch 2>/dev/null)
-  v=$(waydroid prop get ro.build.version.release 2>/dev/null)
-  jq -n -c --arg w "$w" --arg h "$h" --arg m "$m" --arg t "$t" --arg v "$v" \
-    '{width:$w, height:$h, multiWindows:($m=="true"), fakeTouch:($t | split(",") | map(select(length>0))), androidVersion:$v}'
+  local tmp k v args=()
+  tmp=$(mktemp -d) || return 1
+  for k in $PROP_KEYS; do
+    waydroid prop get "persist.waydroid.$k" >"$tmp/$k" 2>/dev/null &
+  done
+  waydroid prop get ro.build.version.release >"$tmp/androidVersion" 2>/dev/null &
+  wait
+  for k in $PROP_KEYS androidVersion; do
+    v=$(tr -d '\r\n' <"$tmp/$k" 2>/dev/null)
+    args+=(--arg "$k" "$v")
+  done
+  rm -rf "$tmp"
+  jq -n -c "${args[@]}" '$ARGS.named'
+}
+
+# Only documented keys are written, so the widget cannot set anything else by mistake.
+setprop() {
+  local key="${1:-}" value="${2:-}" k
+  for k in $PROP_KEYS; do
+    if [ "$key" = "persist.waydroid.$k" ]; then
+      # Android caps a property value at 91 characters.
+      [ "${#value}" -le 91 ] || { echo "Too long for an Android property (91 characters max)" >&2; return 1; }
+      waydroid prop set "$key" "$value"
+      return
+    fi
+  done
+  echo "Unknown Waydroid property: $key" >&2
+  return 2
 }
 
 # The session belongs to this Wayland session, so it is started detached from the widget's process.
@@ -120,7 +147,7 @@ case "${1:-}" in
     detach waydroid show-full-ui
     ;;
   launch)  detach waydroid app launch "$2" ;;
-  setprop) waydroid prop set "$2" "${3:-}" ;;
+  setprop) setprop "${2:-}" "${3:-}" ;;
   *)
     echo "usage: $0 status|apps|props|start|show|stop|restart|launch <pkg>|setprop <key> [value]" >&2
     exit 2

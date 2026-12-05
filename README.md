@@ -32,19 +32,40 @@ misbehaves.
     **Reinstall** button;
   - Android actually has network, with a **Check** button. When Android lost
     its network, **Restart** fixes it.
-- **Display**: fixed resolution (`persist.waydroid.width/height`) and
-  multi-window mode (`persist.waydroid.multi_windows`), so Android fits a tile.
+- **On-screen keyboard**: Waydroid shows Android a physical keyboard, so
+  Android hides its own, and text fields that wait for it (Unity games, such as
+  EA's age prompt) get no keys at all. The health check reads
+  `show_ime_with_hard_keyboard` and the active keyboard app, and **Show**
+  brings the on-screen keyboard back. Applies at once, no restart.
+- **Every Waydroid setting** documented in
+  [Waydroid's property options](https://docs.waydro.id/usage/waydroid-prop-options),
+  so nothing needs `waydroid prop set` by hand:
+  - **Display**: resolution presets, or any width and height, width and height
+    padding, multi-window mode (`multi_windows`), so Android fits a tile;
+  - **Behaviour**: suspend when idle (`suspend`), hotplugged devices
+    (`uevent`), reverse scrolling (`reverse_scrolling`), and touch or Wi-Fi for
+    every app at once (`fake_touch` / `fake_wifi` set to `*`);
+  - **Debug** (folded away): `no_presentation`, `invert_colors`,
+    `cursor_on_subsurface`, `cursor_force_shm`, `no_background_subsurface`,
+    `use_subsurface`.
+
+  On/off settings have three states: **default** (unset, Waydroid decides),
+  **on** and **off**; a click moves to the next one. Number fields apply on
+  Enter; an empty field resets the setting.
 - **Apps**: one click opens any Android app. Each app has a **Touch** toggle
   (`persist.waydroid.fake_touch`): games that ignore mouse clicks, such as
-  picking an attack target, get finger taps instead.
+  picking an attack target, get finger taps instead. A **Wi-Fi** toggle
+  (`persist.waydroid.fake_wifi`) makes apps that refuse to run without Wi-Fi
+  see one. Android caps each list at 91 characters; the panel says so.
 - **Macros**: **Record** what you do in Android, then replay it once, 5 or 20
   times or forever, at half, normal or double speed. Clicks and drags always;
   typing only when **Keyboard** is on. Each macro keeps its timing and is
   rescaled if Android's resolution changed. See [Macros](#macros).
 - **Keys in the panel**: `o` open, `s` stop, `r` refresh, `Esc` close.
 
-Display and Touch settings can only be changed while Android runs, and apply
-after a restart; the panel reminds you.
+Waydroid settings can only be changed while Android runs, and apply after a
+restart; the panel reminds you. The widget only writes the documented
+`persist.waydroid.*` keys.
 
 ## Requirements
 
@@ -52,7 +73,7 @@ after a restart; the panel reminds you.
   kernel.
 - `jq` (Omarchy ships it).
 - Optional, for macros: `python3` and `adb` (`sudo pacman -S android-tools`).
-- `pkexec` (polkit) for the four root actions.
+- `pkexec` (polkit) for the root actions (container, network and keyboard checks, macro input, libhoudini).
 - Optional, for **Reinstall** of libhoudini:
   [casualsnek/waydroid_script](https://github.com/casualsnek/waydroid_script)
   cloned with its virtual environment, by default in
