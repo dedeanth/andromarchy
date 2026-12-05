@@ -2,10 +2,10 @@
   "schemaVersion": 1,
   "id": "io.github.dedeanth.andromarchy",
   "name": "Andromarchy",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "author": "Anthony (dedeanth)",
   "license": "MIT",
-  "description": "Waydroid in the Omarchy bar: start and stop Android, launch apps, see its memory and CPU, and check binder, firewall, ARM translation and network",
+  "description": "Waydroid in the Omarchy bar: start and stop Android, launch apps, see its memory and CPU, change every Waydroid setting, and check binder, firewall, ARM translation, network and the on-screen keyboard",
   "homepage": "https://github.com/dedeanth/andromarchy",
   "repository": "https://github.com/dedeanth/andromarchy",
   "kinds": [
